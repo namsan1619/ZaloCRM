@@ -17,6 +17,12 @@ const routes: RouteRecordRaw[] = [
     meta: { layout: 'auth' },
   },
   {
+    path: '/crm/sso',
+    name: 'CrmSso',
+    component: () => import('@/views/CrmSsoView.vue'),
+    meta: { layout: 'auth', public: true },
+  },
+  {
     path: '/setup',
     name: 'Setup',
     component: () => import('@/views/SetupView.vue'),
@@ -328,6 +334,7 @@ const BRAND = 'ZaloCRM';
 const ROUTE_TITLES: Record<string, string> = {
   // Top-level
   Login: 'Đăng nhập',
+  CrmSso: 'Đăng nhập SSO',
   Setup: 'Khởi tạo',
   SetupPassword: 'Đổi mật khẩu',
   Dashboard: 'Tổng quan',

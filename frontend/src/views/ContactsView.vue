@@ -44,9 +44,13 @@
                 <template #prepend><span class="tools-emoji">🔄</span></template>
                 <v-list-item-title>{{ runningDetector ? 'Đang quét…' : 'Quét lại ngay' }}</v-list-item-title>
               </v-list-item>
-              <v-list-item @click="onExport">
+              <v-list-item @click="onExport" :disabled="exporting">
                 <template #prepend><span class="tools-emoji">⬇</span></template>
-                <v-list-item-title>Xuất danh sách</v-list-item-title>
+                <v-list-item-title>{{ exporting ? 'Đang xuất…' : 'Xuất danh sách' }}</v-list-item-title>
+              </v-list-item>
+              <v-list-item v-if="canImport" @click="showImportDialog = true">
+                <template #prepend><span class="tools-emoji">📥</span></template>
+                <v-list-item-title>Import khách hàng</v-list-item-title>
               </v-list-item>
               <v-divider class="my-1" />
               <v-list-subheader>Cột hiển thị — KH Cha</v-list-subheader>
@@ -222,7 +226,7 @@
           <col v-if="visibleCols.zaloGlobalId" style="width:130px">
           <col v-if="visibleCols.zaloUsername" style="width:130px">
           <col v-if="visibleCols.lookupState" style="width:100px">
-          <col style="width:78px">   <!-- 15 Action -->
+          <col style="width:118px">  <!-- 15 Action (Hồ sơ + Mở trong CRM + Tư vấn KB) -->
         </colgroup>
         <thead>
           <tr>
@@ -246,7 +250,7 @@
             <th v-if="visibleCols.zaloGlobalId" class="w-130 c-extra" title="Zalo globalId toàn cục (dedup cross-account)">Global ID</th>
             <th v-if="visibleCols.zaloUsername" class="w-130 c-extra" title="Zalo username (handle t_xxx)">Username</th>
             <th v-if="visibleCols.lookupState" class="w-100 c-extra" title="Trạng thái tra Zalo qua SĐT">Lookup</th>
-            <th class="w-80 c-extra">Action</th>
+            <th class="w-120 c-extra">Action</th>
           </tr>
         </thead>
         <tbody>
@@ -450,8 +454,22 @@
                 <span v-else class="empty">chưa tra</span>
               </td>
               <td class="c-extra">
-                <div class="cl-action">
+                <div class="cl-action cl-action-stack">
                   <button class="cl-btn cl-btn-profile" @click.stop="openProfile(contact)" title="Xem & sửa hồ sơ khách hàng">👤 Hồ sơ</button>
+                  <button
+                    v-if="canOpenInCrm"
+                    class="cl-btn cl-btn-crm"
+                    :disabled="crmLinkLoading"
+                    @click.stop="onOpenInCrm(contact.id)"
+                    title="Mở khách hàng này trong CRM (NghiaCRM)"
+                  >{{ crmLinkLoading ? 'Đang mở…' : '↗ Mở trong CRM' }}</button>
+                  <button
+                    v-if="canOpenInCrm"
+                    class="cl-btn cl-btn-crm"
+                    :disabled="crmMatchLoading"
+                    @click.stop="onOpenMatchInCrm(contact.id)"
+                    title="Tư vấn KB — mở danh sách KH khớp theo SĐT trong CRM (NghiaCRM)"
+                  >{{ crmMatchLoading ? 'Đang mở…' : '📚 Tư vấn KB' }}</button>
                   <!-- 💬 bỏ khỏi dòng KH Cha (chốt 2026-06-04): chat mở từ friend row,
                        vì 1 KH Cha có thể nhiều nick → chọn nick cụ thể ở row con. -->
                 </div>
@@ -653,6 +671,9 @@
     </div>
     <DuplicateReviewDialog v-model="showDuplicateDialog" @merged="onDuplicateMerged" />
 
+    <!-- Import KH từ Excel/CSV (Công cụ → Import khách hàng) -->
+    <ImportContactsDialog v-model="showImportDialog" @imported="onImported" />
+
     <!-- 2026-06-05 (Anh chốt) — bỏ FAB góc phải, nút "Thêm KH Nhanh" đã lên toolbar.
          Giữ dialog (mở từ nút toolbar). -->
     <AddCustomerQuickDialog
@@ -672,9 +693,12 @@ import PrivateBlur from '@/components/privacy/PrivateBlur.vue';
 import ParentCandidateDialog from '@/components/contacts/ParentCandidateDialog.vue';
 import DuplicateReviewDialog from '@/components/contacts/DuplicateReviewDialog.vue';
 import AddCustomerQuickDialog from '@/components/contacts/AddCustomerQuickDialog.vue';
+import ImportContactsDialog from '@/components/contacts/ImportContactsDialog.vue';
 import type { CareStatusValue } from '@/constants/care-status';
 import Avatar from '@/components/ui/Avatar.vue';
 import { useToast } from '@/composables/use-toast';
+import { useCrmLink } from '@/composables/use-crm-link';
+import { useAuthStore } from '@/stores/auth';
 import { api } from '@/api';
 import {
   useContacts, useContactIntelligence,
@@ -797,7 +821,79 @@ function setViewMode(m: 'm1' | 'm2') {
 const candidateCount = ref(0);
 // 2026-06-03: badge tổng trên nút ⚙ Công cụ = số cụm trùng + gợi ý KH Cha (việc cần admin xử lý)
 const toolsBadgeTotal = computed(() => (duplicateTotal.value || 0) + (candidateCount.value || 0));
-function onExport() { toast.warning('Xuất danh sách: chưa implement'); }
+// ── Xuất danh sách KH theo ĐÚNG bộ lọc đang áp dụng (backend: GET /contacts/export) ──
+const exporting = ref(false);
+async function onExport() {
+  if (exporting.value) return;
+  exporting.value = true;
+  try {
+    const res = await api.get('/contacts/export', {
+      params: {
+        search: filters.search || undefined,
+        source: filters.source || undefined,
+        status: filters.status || undefined,
+        statusId: filters.statusId || undefined,
+        assignedUserId: filters.assignedUserId || undefined,
+        threadType: filters.threadType || undefined,
+        hasZalo: filters.hasZalo || undefined,
+        multiNick: filters.multiNick || undefined,
+        scoreMin: filters.scoreMin ?? undefined,
+        scoreMax: filters.scoreMax ?? undefined,
+        relationshipKindAny: filters.relationshipKindAny || undefined,
+        dateFrom: filters.dateFrom || undefined,
+        dateTo: filters.dateTo || undefined,
+        sequenceAttachMin: filters.sequenceAttachMin ?? undefined,
+        friendInviteMin: filters.friendInviteMin ?? undefined,
+      },
+      responseType: 'blob',
+    });
+    const url = URL.createObjectURL(res.data as Blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `khach-hang-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success('✓ Đã xuất danh sách khách hàng');
+  } catch (err: unknown) {
+    const e = err as { response?: { status?: number; data?: { error?: string } } };
+    const msg = e.response?.status === 403
+      ? 'Bạn không có quyền xuất danh sách'
+      : e.response?.data?.error || 'Xuất danh sách thất bại';
+    toast.error(msg);
+  } finally {
+    exporting.value = false;
+  }
+}
+
+// ── Import KH (dialog) ──
+const auth = useAuthStore();
+const {
+  loading: crmLinkLoading,
+  matchLoading: crmMatchLoading,
+  error: crmLinkError,
+  openInCrm,
+  openMatchInCrm,
+} = useCrmLink();
+const canOpenInCrm = computed(
+  () => auth.isOwner || auth.isAdmin || auth.canAccess('contact', 'access'),
+);
+const canImport = computed(() => auth.canAccess('contact', 'create'));
+const showImportDialog = ref(false);
+
+async function onOpenInCrm(contactId: string) {
+  const url = await openInCrm(contactId);
+  if (!url && crmLinkError.value) toast.error(crmLinkError.value);
+}
+async function onOpenMatchInCrm(contactId: string) {
+  const url = await openMatchInCrm(contactId);
+  if (!url && crmLinkError.value) toast.error(crmLinkError.value);
+}
+function onImported() {
+  pagination.page = 1;
+  fetchContacts();
+}
 async function fetchCandidateCount() {
   try {
     const res = await api.get<{ candidates: unknown[] }>('/contacts/parent-candidates');
@@ -2627,6 +2723,11 @@ watch(
 .cl-btn:hover { border-color: var(--smax-primary); color: var(--smax-primary); }
 .cl-btn-profile { background: var(--smax-primary-soft); border-color: var(--smax-primary); color: var(--smax-primary); font-weight: 600; }
 .cl-btn-profile:hover { background: var(--smax-primary); color: var(--surface); }
+/* SSO-lite 2026-11-19 — nút "Mở trong CRM" (contact-level), xếp dọc dưới "Hồ sơ". */
+.cl-action-stack { flex-direction: column; align-items: flex-start; gap: 3px; }
+.cl-btn-crm { background: var(--smax-bg); border-color: var(--smax-primary); color: var(--smax-primary); font-weight: 600; height: 24px; font-size: 11.5px; padding: 0 7px; }
+.cl-btn-crm:hover:not(:disabled) { background: var(--smax-primary); color: var(--surface); }
+.cl-btn-crm:disabled { opacity: 0.6; cursor: wait; }
 .fr-row .cl-btn { width: 22px; height: 22px; padding: 0; text-align: center; line-height: 20px; }
 .fr-row .cl-action { gap: 3px; }
 .cl-btn-primary { background: var(--smax-primary); color: var(--surface); border-color: var(--smax-primary); }
