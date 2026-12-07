@@ -1438,6 +1438,39 @@ export async function contactRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  // ── POST /api/v1/contacts/bulk-delete — delete selected contacts ─────────
+  app.post('/api/v1/contacts/bulk-delete', {
+    preHandler: async (request, reply) => requireGrant('contact', 'delete')(request, reply),
+    config: { contentClass: 'mixed', rbacResource: 'contact', rbacAction: 'delete' },
+  }, async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const user = request.user!;
+      const body = request.body as { ids?: unknown };
+      const ids = Array.isArray(body?.ids)
+        ? [...new Set(body.ids.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+        : [];
+      if (ids.length === 0 || ids.length > 100) {
+        return reply.status(400).send({ error: 'ids must contain between 1 and 100 contact ids' });
+      }
+
+      const contacts = await prisma.contact.findMany({
+        where: { orgId: user.orgId, id: { in: ids } },
+        select: { id: true },
+      });
+      if (contacts.length !== ids.length) {
+        return reply.status(404).send({ error: 'One or more contacts were not found' });
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.contact.deleteMany({ where: { orgId: user.orgId, id: { in: ids } } });
+      });
+      return { success: true, deleted: ids.length };
+    } catch (err) {
+      logger.error('[contacts] Bulk delete error:', err);
+      return reply.status(500).send({ error: 'Failed to delete contacts' });
+    }
+  });
+
   // ── GET /api/v1/contacts/duplicates — list unresolved duplicate groups ────
   app.get('/api/v1/contacts/duplicates', async (request: FastifyRequest, reply: FastifyReply) => {
     try {

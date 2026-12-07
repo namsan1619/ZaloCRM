@@ -121,6 +121,14 @@
       <button class="btn btn-quick-add" @click="showAddCustomerDialog = true" title="Thêm khách hàng nhanh">
         ⚡ Thêm KH Nhanh
       </button>
+      <!-- Thanh thao tác hàng loạt — hiện khi có KH Cha được tích -->
+      <div v-if="selectedCount > 0" class="bulk-bar">
+        <span class="bulk-count">Đã chọn <b>{{ selectedCount }}</b> khách</span>
+        <button class="btn btn-danger" :disabled="bulkDeleting || deleting" @click="bulkDeleteSelected">
+          {{ bulkDeleting ? 'Đang xoá…' : '🗑 Xoá đã chọn' }}
+        </button>
+        <button class="btn" :disabled="bulkDeleting" @click="clearSelection">Bỏ chọn</button>
+      </div>
       <button v-if="hasAnyFilter" class="btn-clear" @click="clearAllFilters" title="Xoá tất cả bộ lọc">
         × Xoá lọc
       </button>
@@ -205,6 +213,7 @@
         <!-- colgroup: pin width cứng cho mọi cột → hàng con (row-child) có colspan
              vẫn gióng chính xác theo cột cha. (2026-06-04) -->
         <colgroup>
+          <col style="width:30px">   <!-- 1a checkbox chọn hàng loạt -->
           <col style="width:26px">   <!-- 1 caret -->
           <col style="width:188px">  <!-- 2 Tên (gộp avatar+tên, KHÔNG colspan) -->
           <col style="width:100px">  <!-- 3 SĐT -->
@@ -230,6 +239,16 @@
         </colgroup>
         <thead>
           <tr>
+            <th class="th-check">
+              <input
+                type="checkbox"
+                class="row-check"
+                :checked="allVisibleSelected"
+                :indeterminate="selectedCount > 0 && !allVisibleSelected"
+                title="Chọn tất cả khách hàng ở trang này"
+                @change="toggleSelectAll"
+              />
+            </th>
             <th></th>
             <th>Tên CRM / Zalo (KH)</th>
             <th>SĐT</th>
@@ -266,6 +285,17 @@
               :data-contact-id="contact.id"
               @click="onRowClick($event, contact.id)"
             >
+              <!-- col1a: checkbox — chọn KH Cha để xoá hàng loạt -->
+              <td class="cl-check-cell">
+                <input
+                  type="checkbox"
+                  class="row-check"
+                  :checked="isSelected(contact.id)"
+                  :title="'Chọn ' + (contact.crmName || contact.fullName || 'KH')"
+                  @click.stop
+                  @change="toggleSelect(contact.id)"
+                />
+              </td>
               <!-- col1: caret -->
               <td class="cl-caret-cell">
                 <button class="cl-caret" @click.stop="toggleExpand(contact.id)">
@@ -490,6 +520,8 @@
                   v-for="(row, idx) in childRows(contact)" :key="row.id"
                   class="fr-row" :class="[frKbClass(row.relationshipKind), { 'is-last': idx === childRows(contact).length - 1 }]"
                 >
+                  <!-- col1a: checkbox-slot trống (nick chăm không xoá hàng loạt qua đây) -->
+                  <td class="cl-check-cell"></td>
                   <!-- col1: caret-slot trống (giữ thẳng cột với caret cha) -->
                   <td class="cl-caret-cell"></td>
                   <!-- col2 Tên: avatar + nick + 🏆 + chấm chat + alias (cùng pattern .cl-name như cha
@@ -714,7 +746,7 @@ const { isMobile } = useMobile();
 const router = useRouter();
 const route = useRoute();
 
-const { contacts, total, loading, filters, pagination, fetchContacts } = useContacts();
+const { contacts, total, loading, deleting, filters, pagination, fetchContacts } = useContacts();
 
 // Toggle sắp theo điểm: lần 1 = điểm cao lên đầu (sort=score), lần 2 = về mặc định
 // (tương tác mới nhất). Reset trang về 1 để không lệch phân trang.
@@ -756,8 +788,9 @@ function toggleColumn(key: OptColKey) {
 }
 const totalColumnsCount = computed(() =>
   // 2026-06-04: gộp avatar+tên thành 1 cột (caret riêng) → 15 cột cố định.
+  // +1 cột checkbox chọn hàng loạt cho KH Cha.
   // 2026-06-17: cột UID giờ thuộc child-toggle (per-nick) → cộng riêng.
-  15 + Object.values(visibleCols.value).filter(Boolean).length + (visibleChildCols.value.zaloUid ? 1 : 0),
+  16 + Object.values(visibleCols.value).filter(Boolean).length + (visibleChildCols.value.zaloUid ? 1 : 0),
 );
 
 // Child (KH Con) optional cols — riêng vì bản chất per-Friend chứ không aggregate.
@@ -1072,6 +1105,67 @@ function changePage(p: number) {
   fetchContacts();
 }
 
+// ── Chọn nhiều KH Cha để xoá hàng loạt ─────────────────────────────────────
+// Chỉ KH Cha (master row) chọn được; friend row là nick chăm, xoá qua hồ sơ.
+// Chọn theo id để giữ đúng lựa chọn khi list refresh (socket/refetch) — id
+// không còn trong list (bị lọc/bị xoá) thì tự loại khi đọc count.
+const selectedIds = ref(new Set<string>());
+const selectedCount = computed(() => {
+  const alive = new Set(contacts.value.map((c) => c.id));
+  let n = 0;
+  for (const id of selectedIds.value) if (alive.has(id)) n++;
+  return n;
+});
+const allVisibleSelected = computed(
+  () => contacts.value.length > 0 && contacts.value.every((c) => selectedIds.value.has(c.id)),
+);
+function isSelected(id: string) {
+  return selectedIds.value.has(id);
+}
+function toggleSelect(id: string) {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedIds.value = next;
+}
+function toggleSelectAll() {
+  const next = new Set(selectedIds.value);
+  if (allVisibleSelected.value) contacts.value.forEach((c) => next.delete(c.id));
+  else contacts.value.forEach((c) => next.add(c.id));
+  selectedIds.value = next;
+}
+function clearSelection() {
+  selectedIds.value = new Set();
+}
+
+const bulkDeleting = ref(false);
+async function bulkDeleteSelected() {
+  const ids = Array.from(selectedIds.value).filter((id) => contacts.value.some((c) => c.id === id));
+  if (!ids.length) return;
+  if (ids.length > 100) {
+    toast.error('Chỉ xoá được tối đa 100 khách một lần — hãy chọn ít hơn.');
+    return;
+  }
+  const ok = window.confirm(
+    `Xoá ${ids.length} khách hàng đã chọn? Thao tác không thể hoàn tác.`,
+  );
+  if (!ok) return;
+  bulkDeleting.value = true;
+  try {
+    const res = await api.post<{ deleted: number }>('/contacts/bulk-delete', { ids });
+    const deleted = res.data?.deleted ?? ids.length;
+    clearSelection();
+    if (pagination.page > 1) pagination.page = 1;
+    await fetchContacts();
+    toast.success(`✓ Đã xoá ${deleted} khách hàng`);
+  } catch (err: any) {
+    console.error('Failed to bulk delete contacts:', err);
+    toast.error(err?.response?.data?.error || 'Xoá hàng loạt thất bại');
+  } finally {
+    bulkDeleting.value = false;
+  }
+}
+
 function toggleExpand(id: string) {
   expandedId.value = expandedId.value === id ? null : id;
   if (expandedId.value === id && !friendshipCache.value[id]) {
@@ -1086,7 +1180,7 @@ function toggleExpand(id: string) {
 // Skip nếu click vào button / input / link bên trong.
 function onRowClick(e: MouseEvent, id: string) {
   const t = e.target as HTMLElement;
-  if (t.closest('button, input, select, textarea, a, .v-menu, .cl-action')) return;
+  if (t.closest('button, input, select, textarea, a, label, .v-menu, .cl-action')) return;
   if (viewMode.value === 'm2') {
     const c = contacts.value.find((x) => x.id === id);
     if (c) selectedContact.value = c;
@@ -2681,6 +2775,21 @@ watch(
 
 /* ô caret (cột 1) */
 .cl-caret-cell { text-align: center; padding-left: 2px; padding-right: 2px; }
+.cl-check-cell { text-align: center; padding-left: 2px; padding-right: 0; }
+.row-check { width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: var(--smax-primary); vertical-align: middle; }
+.th-check { text-align: center; }
+.bulk-bar {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 3px 6px 3px 10px; margin-left: 4px;
+  border: 1px solid var(--smax-primary); border-radius: 6px;
+  background: var(--brand-softer, var(--smax-grey-50));
+}
+.bulk-count { font-size: 12.5px; color: var(--smax-grey-700); white-space: nowrap; }
+.btn-danger {
+  background: var(--smax-danger, #d93025); color: #fff; border-color: transparent;
+}
+.btn-danger:hover:not(:disabled) { filter: brightness(0.93); }
+.btn-danger:disabled { opacity: 0.6; cursor: default; }
 .cl-caret { width: 16px; height: 18px; line-height: 18px; padding: 0; background: none; border: 0; cursor: pointer; color: var(--smax-grey-700); font-size: 11px; }
 .cl-caret:hover { color: var(--smax-primary); }
 
