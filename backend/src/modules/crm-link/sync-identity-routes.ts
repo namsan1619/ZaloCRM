@@ -15,7 +15,8 @@
  *       Batch source cho NghiaCRM đồng bộ lô: MỌI contact có zaloUid (chốt 2026-11-20),
  *       KHÔNG cần có hội thoại; chỉ loại nhóm (metadata.isGroup) và contact đã merge.
  *       Phân trang ổn định. Response: { items: [{ zaloUid, phone, phoneNormalized,
- *       displayName, threadType, lastInboundAt }], total }.
+ *       displayName, threadType, lastInboundAt, zaloUsername, hasZalo, kbStatus,
+ *       statusName }], total }.
  *
  * Auth: header `x-crm-sso-secret` so sánh timing-safe với CRM_SSO_SECRET (cùng
  * secret với SSO-lite /link — chỉ server đọc, KHÔNG xuống browser). Thiếu secret
@@ -33,11 +34,34 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/database/prisma-client.js';
 import { logger } from '../../shared/utils/logger.js';
 import { normalizePhone } from '../../shared/utils/phone.js';
+import { deriveKbStatus } from '../contacts/contact-kb-status.js';
 import { getCrmSsoSecret } from './crm-link-service.js';
 
 /** Tắt cầu nối (rollback) — mặc định BẬT khi không set. */
 function isCrmSyncEnabled(): boolean {
   return process.env.CRM_SYNC_ENABLED !== 'false';
+}
+
+/** Đã cảnh báo "chưa bind org" chưa — chỉ log 1 lần, không spam mỗi request. */
+let warnedMissingOrg = false;
+
+/**
+ * Org mà cầu nối M2M được phép chạm tới (`CRM_SYNC_ORG_ID`).
+ *
+ * Một secret dùng chung không tự nói nó thuộc tổ chức nào: nếu không ghim org thì
+ * request M2M đọc/ghi được Contact của MỌI org trong hệ multi-tenant — phá cô lập
+ * tenant. Ghim org qua env biến secret thành "secret của org X".
+ *
+ * Chưa set → giữ hành vi cũ (tương thích deployment đang chạy) + cảnh báo 1 lần để
+ * ops biết còn thiếu. Set → mọi query M2M bị giới hạn đúng org đó.
+ */
+function getCrmSyncOrgId(): string | null {
+  const orgId = process.env.CRM_SYNC_ORG_ID?.trim() || null;
+  if (!orgId && !warnedMissingOrg) {
+    warnedMissingOrg = true;
+    logger.warn('[crm-identity] CRM_SYNC_ORG_ID chưa set — cầu nối M2M không giới hạn org');
+  }
+  return orgId;
 }
 
 /** Độ dài an toàn giới hạn cho input M2M (postgres TEXT không cần, chỉ chống abuse). */
@@ -189,11 +213,13 @@ export async function crmIdentityRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: parsed.error });
       }
 
+      const crmSyncOrgId = getCrmSyncOrgId();
+
       // Match 1: global identity (zaloGlobalId) — Customer.zaloUid ưu tiên lưu globalId.
       let contact: { id: string } | null = null;
       if (parsed.zaloUid) {
         contact = await prisma.contact.findFirst({
-          where: { zaloGlobalId: parsed.zaloUid, mergedInto: null },
+          where: { zaloGlobalId: parsed.zaloUid, mergedInto: null, ...(crmSyncOrgId ? { orgId: crmSyncOrgId } : {}) },
           orderBy: IDENTITY_MATCH_ORDER,
           select: { id: true },
         });
@@ -201,7 +227,7 @@ export async function crmIdentityRoutes(app: FastifyInstance): Promise<void> {
       // Match 2: legacy per-account zaloUid (tương thích KH cũ).
       if (!contact && parsed.zaloUid) {
         contact = await prisma.contact.findFirst({
-          where: { zaloUid: parsed.zaloUid, mergedInto: null },
+          where: { zaloUid: parsed.zaloUid, mergedInto: null, ...(crmSyncOrgId ? { orgId: crmSyncOrgId } : {}) },
           orderBy: IDENTITY_MATCH_ORDER,
           select: { id: true },
         });
@@ -209,7 +235,7 @@ export async function crmIdentityRoutes(app: FastifyInstance): Promise<void> {
       // Match 3: phoneNormalized.
       if (!contact && parsed.canonPhone) {
         contact = await prisma.contact.findFirst({
-          where: { phoneNormalized: parsed.canonPhone, mergedInto: null },
+          where: { phoneNormalized: parsed.canonPhone, mergedInto: null, ...(crmSyncOrgId ? { orgId: crmSyncOrgId } : {}) },
           orderBy: IDENTITY_MATCH_ORDER,
           select: { id: true },
         });
@@ -249,8 +275,11 @@ export async function crmIdentityRoutes(app: FastifyInstance): Promise<void> {
       // chuẩn hoá cho KH CRM thuần), KHÔNG yêu cầu phải có hội thoại.
       // Vẫn loại KH đã merge; nhóm lọc chắc chắn ở JavaScript sau query (metadata JSON
       // có thể là {} hoặc thiếu path, Prisma NOT path không thống nhất giữa Postgres versions).
+      const crmSyncOrgId = getCrmSyncOrgId();
       const where: Prisma.ContactWhereInput = {
         mergedInto: null,
+        // Ghim org khi có CRM_SYNC_ORG_ID — secret M2M không được đọc chéo tenant.
+        ...(crmSyncOrgId ? { orgId: crmSyncOrgId } : {}),
         OR: [
           { zaloGlobalId: { not: null } },
           { zaloUid: { not: null } },
@@ -271,6 +300,10 @@ export async function crmIdentityRoutes(app: FastifyInstance): Promise<void> {
             fullName: true,
             zaloUsername: true,
             lastInboundAt: true,
+            hasZalo: true,
+            statusRef: { select: { name: true } },
+            // Gom trạng thái kb từ N Friend rows của KH Cha (không filter theo nick).
+            friends: { select: { friendshipStatus: true, hasConversation: true } },
           },
           orderBy: [
             { lastInboundAt: { sort: 'desc', nulls: 'last' } },
@@ -290,6 +323,12 @@ export async function crmIdentityRoutes(app: FastifyInstance): Promise<void> {
             displayName: resolveContactDisplayName(c),
             threadType: 'user' as const,
             lastInboundAt: c.lastInboundAt,
+            zaloUsername: c.zaloUsername,
+            // Khớp quy tắc aggregate display: có Friend row nghĩa là chắc chắn có Zalo.
+            // Nếu không, giữ giá trị hasZalo thô để không biến unknown thành false.
+            hasZalo: c.friends.length > 0 ? true : c.hasZalo,
+            kbStatus: deriveKbStatus(c.friends),
+            statusName: c.statusRef?.name ?? null,
           })),
           total: items.length,
         };
