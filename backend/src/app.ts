@@ -36,6 +36,9 @@ import { orgBrandingRoutes } from './modules/branding/org-branding-routes.js';
 import { zaloRoutes } from './modules/zalo/zalo-routes.js';
 import { customerListRoutes } from './modules/lists/list-routes.js';
 import { customerListEntryRoutes } from './modules/lists/list-entry-routes.js';
+// Chiến dịch gửi hàng loạt từ Tệp khách hàng — bản Community (EE có engine riêng).
+import { outreachCampaignRoutes } from './modules/campaign/outreach-routes.js';
+import { setOutreachIo, resumeRunningCampaigns } from './modules/campaign/outreach-runner.js';
 import { chatRoutes } from './modules/chat/chat-routes.js';
 import { folderRoutes } from './modules/chat/folder-routes.js';
 import { presetRoutes } from './modules/chat/preset-routes.js';
@@ -102,6 +105,7 @@ import { profileRoutes } from './modules/zalo/profile-routes.js';
 import { credentialRoutes } from './modules/zalo/credential-routes.js';
 import { crmLinkRoutes } from './modules/crm-link/crm-link-routes.js';
 import { crmIdentityRoutes } from './modules/crm-link/sync-identity-routes.js';
+import { crmCustomerSyncRoutes } from './modules/crm-link/crm-customer-sync-routes.js';
 import { eventBuffer } from './shared/event-buffer.js';
 import { systemNotifyRoutes } from './modules/system-notifications/system-notify-routes.js';
 import { userCreateWithZaloRoutes } from './modules/system-notifications/user-create-with-zalo-routes.js';
@@ -337,12 +341,19 @@ async function bootstrap() {
   await app.register(groupScanRoutes); // E1 Quét group (🟢 Community)
   await app.register(customerListRoutes); // Tệp khách hàng (🟢 Community)
   await app.register(customerListEntryRoutes);
+  // Chiến dịch từ tệp (Community). Gate !ee: bản Extension đã có engine Mục tiêu/
+  // Sequence riêng trong bundle _ee → không đăng ký trùng route.
+  if (!ee) {
+    await app.register(outreachCampaignRoutes);
+    logger.info('[outreach] Community campaign engine registered');
+  }
   await app.register(groupModerationRoutes);
   await app.register(friendRoutes);
   await app.register(profileRoutes);
   await app.register(credentialRoutes);
   await app.register(crmLinkRoutes); // Cầu nối SSO ZaloCRM ↔ NghiaCRM (Phase 3)
   await app.register(crmIdentityRoutes); // Cầu nối danh tính ZaloCRM ↔ NghiaCRM (sync-identity + batch source)
+  await app.register(crmCustomerSyncRoutes); // Kéo khách hàng NghiaCRM → Contact ZaloCRM
 
   // Open-core: extension route registrations (no-op in Community edition).
   await ee?.registerExtensionRoutes?.(app);
@@ -454,6 +465,13 @@ async function bootstrap() {
     // sweepers, list enrichment, nick workers) → started by the extension bundle.
     // Open-core: extension cron/worker startups (no-op in Community edition).
     await ee?.startExtensionJobs?.(app, io);
+
+    // Chiến dịch từ tệp (Community) — cần io để đẩy tin mới lên chat realtime, và
+    // chạy tiếp các chiến dịch đang dở nếu server vừa restart.
+    setOutreachIo(io);
+    if (!ee && config.nodeEnv !== 'test') {
+      void resumeRunningCampaigns();
+    }
 
     // 2026-06-19 — Cầu Telegram (Phase 1): subscribe bridge-bus, mirror tin Zalo→Telegram.
     // Core feature (outside _ee) — chạy ở cả Extension lẫn Community.

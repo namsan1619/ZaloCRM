@@ -43,7 +43,11 @@
           </div>
         </div>
         <div class="hero-actions">
-          <button class="btn btn-primary btn-sm" @click="onCreateMucTieu">
+          <button
+            class="btn btn-primary btn-sm"
+            title="Tạo chiến dịch kết bạn hoặc nhắn tin cho khách trong tệp"
+            @click="showCampaign = true"
+          >
             <v-icon size="16">mdi-target</v-icon>
             Tạo Mục tiêu từ tệp này
           </button>
@@ -582,6 +586,13 @@
       :list-id="listId"
       @saved="onLeadNotifySaved"
     />
+
+    <!-- Chiến dịch từ tệp (Community) — thay cho điều hướng tới route Mục tiêu của EE -->
+    <CampaignFromListModal
+      v-model="showCampaign"
+      :list-id="listId"
+      :list-name="currentList?.name"
+    />
   </div>
 </template>
 
@@ -598,6 +609,7 @@ import { useZaloAccounts } from '@/composables/use-zalo-accounts';
 import { useUsers } from '@/composables/use-users';
 import NickPickerPopup, { type NickPickerAccount } from '@/components/zalo-accounts/NickPickerPopup.vue';
 import LeadNotifyConfigDrawer from '@ee/automation/components/LeadNotifyConfigDrawer.vue';
+import CampaignFromListModal from '@/components/campaign/CampaignFromListModal.vue';
 import LeadNotifyTimeline from '@ee/automation/components/LeadNotifyTimeline.vue';
 import { api } from '@/api';
 import { useToast } from '@/composables/use-toast';
@@ -866,18 +878,11 @@ async function onDelete() {
 }
 
 /**
- * Phase Marketing rename 2026-05-23 — "Mục tiêu" namespace.
- * Click "Tạo Mục tiêu từ tệp này" → navigate sang trang tạo Mục tiêu mới,
- * truyền listId qua query để pre-fill (Ngày 2 sẽ refactor route đích thành MucTieuWizard).
- * Hiện tại route /marketing/triggers/tao-moi alias trỏ FriendInviteCreateView.vue.
+ * Nút "Tạo Mục tiêu từ tệp này" mở modal chiến dịch (kết bạn / nhắn tin).
+ * Trước đây nút điều hướng tới /marketing/triggers/tao-moi — route này chỉ tồn tại
+ * ở bản Extension, bản Community rơi vào NotFound nên bấm không có phản ứng.
  */
-function onCreateMucTieu() {
-  if (!listId.value) return;
-  router.push({
-    path: '/marketing/triggers/tao-moi',
-    query: { listId: listId.value },
-  });
-}
+const showCampaign = ref(false);
 
 // ───────── Inline edit: title ─────────
 const editingTitle = ref(false);

@@ -19,7 +19,8 @@ import { prisma, tenantTransaction } from '../../shared/database/prisma-client.j
 import { Prisma } from '@prisma/client';
 import { authMiddleware } from '../auth/auth-middleware.js';
 import { logger } from '../../shared/utils/logger.js';
-import { parseAndDedup, parseRawText, detectInternalDup } from './list-import-service.js';
+import { parseAndDedup, parseRawText, detectInternalDup, toLocalFormat, toE164Format } from './list-import-service.js';
+import { normalizePhone } from '../../shared/utils/phone.js';
 import { kickoffEnrichment } from './list-enrichment-service.js';
 import { buildMessagesFromState, type SystemMessage } from './list-system-messages.js';
 import { randomUUID } from 'node:crypto';
@@ -30,6 +31,12 @@ import { invalidateCacheForList } from '../integrations/_shared/meta-campaign-ca
 // Phase Multi-Source Lead Ads 2026-05-27 — #KEY validation (A-Z0-9 + dash, 1-32)
 // Normalize uppercase. UI auto-uppercase trước khi gửi, server gate lại.
 const INTEGRATION_KEY_REGEX = /^[A-Z0-9-]{1,32}$/;
+
+// Tạo tệp từ Khách hàng (Marketing sheet dòng 34) — trần chọn tay để list create
+// không phình quá 1 request. Vượt trần → FE phải chia lô hoặc dùng bộ lọc.
+const MAX_CONTACTS_FROM_SELECTION = 5000;
+// createMany 1 phát 5000 rows × ~15 cột vượt trần tham số của Postgres (65535) → chèn theo lô.
+const ENTRY_INSERT_CHUNK = 1000;
 
 export async function customerListRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authMiddleware);
@@ -451,6 +458,167 @@ export async function customerListRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(201).send({ id: list.id, name: list.name, totalEntries: lines.length });
     } catch (err) {
       logger.error({ err }, '[customer-lists] create failed');
+      return reply.status(500).send({ error: 'internal_error' });
+    }
+  });
+
+  // ─── POST /customer-lists/from-contacts — tạo tệp từ KH đã có trong CRM ───
+  /**
+   * Tạo 1 tệp khách hàng trực tiếp từ những Contact đang có trong CRM (Marketing
+   * sheet dòng 34): MKT chọn KH ở màn Khách hàng rồi "Tạo tệp" để chạy chiến dịch,
+   * thay vì phải export Excel → paste lại và tự đối chiếu.
+   *
+   * Khác POST /customer-lists (parse text/rows → enrichment lại):
+   *   - Không parse gì: SĐT canonical lấy từ Contact.phoneNormalized (fallback
+   *     normalizePhone(Contact.phone)).
+   *   - KHông enrich lại: đây là KH đã tồn tại, hasZalo đã biết → status = 'done'
+   *     ngay, không kickoffEnrichment.
+   *   - zaloUid / resolvedByNickId để null (giá trị per-nick, chỉ resolve lúc gửi;
+   *     campaign runner tra Friend row của nick đang gửi — đúng hành vi).
+   *
+   * KHông dùng được SĐT → skip + trả về `skipped` (KHông có SĐT, số bàn/ngoại quốc
+   * không phải VN mobile, hoặc trùng SĐT với KH đứng trước trong cùng tệp).
+   */
+  app.post<{
+    Body: { name?: string; iconEmoji?: string; contactIds?: string[] };
+  }>('/api/v1/customer-lists/from-contacts', async (request, reply) => {
+    const user = request.user!;
+    const { name, iconEmoji, contactIds } = request.body ?? {};
+
+    const pickedIds = Array.isArray(contactIds)
+      ? contactIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+      : [];
+    if (pickedIds.length === 0) return reply.status(400).send({ error: 'contact_ids_required' });
+
+    const ids = [...new Set(pickedIds)];
+    if (ids.length > MAX_CONTACTS_FROM_SELECTION) {
+      return reply.status(400).send({ error: 'too_many_contacts', max: MAX_CONTACTS_FROM_SELECTION });
+    }
+
+    try {
+      const contacts = await prisma.contact.findMany({
+        where: { id: { in: ids }, orgId: user.orgId, mergedInto: null },
+        select: {
+          id: true,
+          phone: true,
+          phoneNormalized: true,
+          crmName: true,
+          fullName: true,
+          hasZalo: true,
+          zaloUid: true,
+        },
+      });
+      const contactById = new Map(contacts.map((c) => [c.id, c]));
+
+      const seenPhones = new Set<string>();
+      let skipped = 0;
+      const entrySpecs: Array<{
+        rowIndex: number;
+        phoneRaw: string;
+        nameRaw: string | null;
+        phoneE164: string | null;
+        phoneLocal: string | null;
+        contactId: string;
+        hasZalo: boolean | null;
+      }> = [];
+
+      // Duyệt theo đúng thứ tự user đã chọn (không theo thứ tự DB trả về).
+      for (const id of ids) {
+        const contact = contactById.get(id);
+        // Không thấy trong org này / đã bị merge / vừa bị xoá → tính là skip.
+        if (!contact) { skipped++; continue; }
+
+        // phoneNormalized là canonical sẵn (84xxx, không +). Fallback normalize thô.
+        const canonical = (contact.phoneNormalized?.replace(/^\+/, '').trim() || normalizePhone(contact.phone) || '')
+          .replace(/^\+/, '');
+        if (!canonical) { skipped++; continue; }
+
+        // toLocalFormat null = không phải VN mobile (số bàn, ngoại quốc) → Zalo không
+        // target được, giữ lại chỉ làm nhiễu tệp.
+        const phoneLocal = toLocalFormat(canonical);
+        if (!phoneLocal) { skipped++; continue; }
+
+        if (seenPhones.has(canonical)) { skipped++; continue; }
+        seenPhones.add(canonical);
+
+        entrySpecs.push({
+          rowIndex: entrySpecs.length + 1,
+          phoneRaw: (contact.phone ?? canonical).slice(0, 500),
+          nameRaw: contact.crmName || contact.fullName || null,
+          phoneE164: toE164Format(canonical),
+          phoneLocal,
+          contactId: contact.id,
+          hasZalo: contact.hasZalo ?? null,
+        });
+      }
+
+      if (entrySpecs.length === 0) {
+        return reply.status(400).send({ error: 'no_targetable_contacts', skipped });
+      }
+
+      // Auto-name: "Tệp từ Khách hàng {dd/MM HH:mm}"
+      const finalName =
+        name?.trim() ||
+        `Tệp từ Khách hàng ${new Date().toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+
+      const hasZaloEntries = entrySpecs.filter((e) => e.hasZalo === true).length;
+      const noZaloEntries = entrySpecs.filter((e) => e.hasZalo === false).length;
+      const now = new Date();
+
+      const list = await tenantTransaction(async (tx) => {
+        const created = await tx.customerList.create({
+          data: {
+            id: randomUUID(),
+            orgId: user.orgId,
+            createdById: user.id,
+            name: finalName,
+            iconEmoji: iconEmoji ?? null,
+            sourceType: 'contacts',
+            rawText: null,
+            // KH đã tồn tại + đã có hasZalo → không có bước enrich nào để chờ.
+            status: 'done',
+            totalEntries: entrySpecs.length,
+            validEntries: entrySpecs.length,
+            invalidEntries: 0,
+            dupInListEntries: 0,
+            dupCrossListEntries: 0,
+            dupWithContactEntries: 0,
+            pendingLookupEntries: 0,
+            hasZaloEntries,
+            noZaloEntries,
+            startedAt: now,
+            endedAt: now,
+          },
+        });
+
+        const entryRows = entrySpecs.map((spec) => ({
+          id: randomUUID(),
+          customerListId: created.id,
+          rowIndex: spec.rowIndex,
+          phoneRaw: spec.phoneRaw,
+          nameRaw: spec.nameRaw,
+          personalNote: null,
+          phoneE164: spec.phoneE164,
+          phoneLocal: spec.phoneLocal,
+          phoneValid: true,
+          invalidReason: null,
+          contactId: spec.contactId,
+          status: 'validated',
+          hasZalo: spec.hasZalo,
+          multiNickCount: 0,
+          // zaloUid / resolvedByNickId: null có chủ ý (xem JSDoc ở trên).
+        }));
+
+        for (let i = 0; i < entryRows.length; i += ENTRY_INSERT_CHUNK) {
+          await tx.customerListEntry.createMany({ data: entryRows.slice(i, i + ENTRY_INSERT_CHUNK) });
+        }
+
+        return created;
+      });
+
+      return reply.status(201).send({ id: list.id, name: list.name, totalEntries: entrySpecs.length, skipped });
+    } catch (err) {
+      logger.error({ err, orgId: user.orgId, picked: ids.length }, '[customer-lists] create from-contacts failed');
       return reply.status(500).send({ error: 'internal_error' });
     }
   });

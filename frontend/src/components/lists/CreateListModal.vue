@@ -210,8 +210,69 @@
           </div>
         </div>
 
+        <!-- ───── TAB CONTACTS ───── -->
+        <div v-if="activeTab === 'contacts'" class="clm-contacts">
+          <div class="clm-field">
+            <label class="clm-label">Tìm khách hàng</label>
+            <input
+              class="clm-input"
+              v-model="contactQuery"
+              placeholder="Tìm theo tên, SĐT, email…"
+              @input="onContactQueryInput"
+            />
+            <div class="clm-hint">
+              Tệp sẽ chứa đúng các khách hàng bạn tick bên dưới (SĐT được lấy từ hồ sơ CRM).
+            </div>
+          </div>
+
+          <div class="clm-selbar">
+            <label class="clm-selbar-check">
+              <input
+                type="checkbox"
+                :checked="allPageSelected"
+                :indeterminate.prop="somePageSelected && !allPageSelected"
+                @change="toggleSelectAllPage"
+              />
+              <span>Chọn tất cả trang này</span>
+            </label>
+            <span class="clm-selbar-count">Đã chọn <b>{{ selectionCount }}</b> khách</span>
+          </div>
+
+          <div class="clm-contact-list">
+            <label v-for="c in contactRows" :key="c.id" class="clm-contact-row">
+              <input
+                type="checkbox"
+                :checked="selection.has(c.id)"
+                @change="toggleContact(c.id)"
+              />
+              <span class="clm-contact-name">{{ contactDisplayName(c) }}</span>
+              <span class="clm-contact-phone">{{ c.phone || '—' }}</span>
+              <span v-if="c.hasZalo === true" class="clm-zalo-chip">Có Zalo</span>
+            </label>
+            <div v-if="loadingContacts" class="clm-contact-empty">Đang tải khách hàng…</div>
+            <div v-else-if="!contactRows.length" class="clm-contact-empty">
+              Không tìm thấy khách hàng nào.
+            </div>
+          </div>
+
+          <div class="clm-pager">
+            <button class="clm-btn clm-btn--ghost" :disabled="contactPage <= 1" @click="goContactPage(contactPage - 1)">
+              ‹ Trước
+            </button>
+            <span class="clm-pager-info">
+              Trang {{ contactPage }} / {{ contactTotalPages }}
+              <span class="clm-dot">·</span> {{ contactTotal }} khách
+            </span>
+            <button class="clm-btn clm-btn--ghost" :disabled="contactPage >= contactTotalPages" @click="goContactPage(contactPage + 1)">
+              Sau ›
+            </button>
+          </div>
+
+          <div v-if="contactSubmitError" class="clm-err">⚠️ {{ contactSubmitError }}</div>
+        </div>
+
         <!-- ───── Dry-run preview chung ───── -->
-        <div v-if="dryRunResult" class="clm-parse">
+        <div v-if="dryRunResult && activeTab !== 'contacts'" class="clm-parse">
           <div class="clm-pp-row">
             <span class="clm-pp-ico">📋</span> Đã nhận diện <b>{{ dryRunResult.total }} dòng</b>
           </div>
@@ -254,6 +315,8 @@ import { ref, watch, computed } from 'vue';
 // vendor bundle small for users who never open the list-import modal.
 import { useCustomerLists, type DryRunResult, type MappedRow } from '@/composables/use-customer-lists';
 import { useToast } from '@/composables/use-toast';
+import { api } from '@/api/index';
+import type { Contact } from '@/composables/use-contacts';
 
 const toast = useToast();
 
@@ -296,7 +359,7 @@ const emit = defineEmits<{
   (e: 'created', payload: { id: string }): void;
 }>();
 
-const { dryRun, createList } = useCustomerLists();
+const { dryRun, createList, createListFromContacts } = useCustomerLists();
 
 // ───────── Form fields ─────────
 const name = ref('');
@@ -312,8 +375,10 @@ const TABS = [
   { key: 'csv'     as const, label: 'Upload CSV',      icon: '📄', accept: '.csv' },
   // Phase Multi-Source Lead Ads 2026-05-27
   { key: 'leadads' as const, label: 'Lead Ads',        icon: '📣', accept: '' },
+  // Sheet "Yêu cầu CRM" dòng 34 — lấy KH từ danh sách "Khách hàng" khi tạo chiến dịch MKT
+  { key: 'contacts' as const, label: 'Từ Khách hàng', icon: '👥', accept: '' },
 ];
-type TabKey = 'paste' | 'excel' | 'csv' | 'leadads';
+type TabKey = 'paste' | 'excel' | 'csv' | 'leadads' | 'contacts';
 const activeTab = ref<TabKey>('paste');
 
 // ───────── Tab leadads ─────────
@@ -347,6 +412,89 @@ const acceptForTab = computed(() => {
   return t?.accept ?? '';
 });
 
+// ───────── Tab contacts (lấy KH từ danh sách "Khách hàng") ─────────
+const CONTACT_PAGE_SIZE = 50;
+const contactQuery = ref('');
+const contactPage = ref(1);
+const contactTotal = ref(0);
+const contactLimit = ref(CONTACT_PAGE_SIZE);
+const contactRows = ref<Contact[]>([]);
+const loadingContacts = ref(false);
+const selection = ref<Set<string>>(new Set());
+const contactSubmitError = ref('');
+
+const selectionCount = computed(() => selection.value.size);
+const contactTotalPages = computed(() =>
+  Math.max(1, Math.ceil(contactTotal.value / contactLimit.value)),
+);
+const allPageSelected = computed(
+  () => contactRows.value.length > 0 && contactRows.value.every((c) => selection.value.has(c.id)),
+);
+const somePageSelected = computed(() => contactRows.value.some((c) => selection.value.has(c.id)));
+
+function contactDisplayName(c: Contact): string {
+  return c.crmName || c.fullName || 'Không tên';
+}
+
+async function fetchContactRows() {
+  loadingContacts.value = true;
+  try {
+    const res = await api.get('/contacts', {
+      params: {
+        search: contactQuery.value.trim() || undefined,
+        limit: CONTACT_PAGE_SIZE,
+        page: contactPage.value,
+        threadType: 'user',
+      },
+    });
+    contactRows.value = res.data.contacts ?? res.data ?? [];
+    contactTotal.value = res.data.total ?? contactRows.value.length;
+    contactLimit.value = res.data.limit || CONTACT_PAGE_SIZE;
+  } catch (err) {
+    console.error('[CreateListModal] fetch contacts failed:', err);
+    contactRows.value = [];
+    contactTotal.value = 0;
+  } finally {
+    loadingContacts.value = false;
+  }
+}
+
+let contactSearchTimer: ReturnType<typeof setTimeout> | null = null;
+function onContactQueryInput() {
+  if (contactSearchTimer) clearTimeout(contactSearchTimer);
+  contactSearchTimer = setTimeout(() => {
+    contactPage.value = 1;
+    fetchContactRows();
+  }, 350);
+}
+
+function goContactPage(p: number) {
+  if (p < 1 || p > contactTotalPages.value) return;
+  contactPage.value = p;
+  fetchContactRows();
+}
+
+function toggleContact(id: string) {
+  const next = new Set(selection.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selection.value = next;
+}
+
+function toggleSelectAllPage() {
+  const shouldSelectAll = !allPageSelected.value;
+  const next = new Set(selection.value);
+  for (const c of contactRows.value) {
+    if (shouldSelectAll) next.add(c.id);
+    else next.delete(c.id);
+  }
+  selection.value = next;
+}
+
+function clearContactSelection() {
+  selection.value = new Set();
+}
+
 const defaultName = computed(() => {
   const d = new Date();
   return `${d.getDate().toString().padStart(2,'0')}/${(d.getMonth()+1).toString().padStart(2,'0')} ${d.getHours().toString().padStart(2,'0')}:${d.getMinutes().toString().padStart(2,'0')}`;
@@ -357,11 +505,13 @@ const rawText = ref('');
 let dryRunTimer: ReturnType<typeof setTimeout> | null = null;
 function onRawTextInput() {
   if (dryRunTimer) clearTimeout(dryRunTimer);
-  if (!rawText.value.trim()) {
+  if (activeTab.value === 'contacts' || !rawText.value.trim()) {
     dryRunResult.value = null;
     return;
   }
   dryRunTimer = setTimeout(async () => {
+    // Guard lại khi timer bắn: user có thể đã chuyển tab trong lúc chờ.
+    if (activeTab.value === 'contacts') return;
     dryRunResult.value = await dryRun(rawText.value);
   }, 400);
 }
@@ -486,6 +636,12 @@ const previewRows = computed(() => mappedRows.value.slice(0, 5));
 
 let fileDryRunTimer: ReturnType<typeof setTimeout> | null = null;
 function triggerFileDryRun() {
+  // Tab "Từ Khách hàng" không có dữ liệu paste/file → không chạy dry-run
+  // (endpoint dry-run chỉ nhận rawText hoặc rows).
+  if (activeTab.value === 'contacts') {
+    dryRunResult.value = null;
+    return;
+  }
   if (fileDryRunTimer) clearTimeout(fileDryRunTimer);
   if (!mappedRows.value.length) {
     dryRunResult.value = null;
@@ -505,14 +661,17 @@ const canSubmit = computed(() => {
       && !!integrationKey.value
       && !integrationKeyError.value;
   }
+  if (activeTab.value === 'contacts') return selection.value.size > 0;
   return mapping.value.phone != null && mappedRows.value.length > 0;
 });
 
 async function onSubmit() {
   if (!canSubmit.value) return;
   submitting.value = true;
+  const prevTab = activeTab.value;
+  contactSubmitError.value = '';
   try {
-    let result;
+    let result: { id: string } | null;
     if (activeTab.value === 'paste') {
       result = await createList({
         name: name.value.trim() || undefined,
@@ -529,6 +688,11 @@ async function onSubmit() {
         integrationKey: integrationKey.value,
         shareableToPool: shareableToPool.value,
       });
+    } else if (activeTab.value === 'contacts') {
+      result = await createListFromContacts([...selection.value], {
+        name: name.value.trim() || undefined,
+        iconEmoji: iconEmoji.value ?? undefined,
+      });
     } else {
       result = await createList({
         name: name.value.trim() || undefined,
@@ -539,10 +703,15 @@ async function onSubmit() {
     }
     if (result?.id) {
       emit('created', { id: result.id });
+      if (prevTab === 'contacts') {
+        toast.success(`Đã tạo tệp với ${selectionCount.value} khách hàng`);
+      }
       emit('update:modelValue', false);
       resetAll();
     } else {
-      toast.error('Tạo tệp thất bại — thử lại', 5000);
+      const msg = 'Tạo tệp thất bại — thử lại';
+      if (prevTab === 'contacts') contactSubmitError.value = msg;
+      toast.error(msg, 5000);
     }
   } finally {
     submitting.value = false;
@@ -560,6 +729,13 @@ function resetAll() {
   integrationKey.value = '';
   integrationKeyError.value = '';
   shareableToPool.value = false;
+  // Tab "Từ Khách hàng"
+  contactQuery.value = '';
+  contactPage.value = 1;
+  contactRows.value = [];
+  contactTotal.value = 0;
+  contactSubmitError.value = '';
+  clearContactSelection();
   resetFile();
 }
 
@@ -568,11 +744,26 @@ watch(() => props.modelValue, (v) => {
   if (!v) {
     if (dryRunTimer) clearTimeout(dryRunTimer);
     if (fileDryRunTimer) clearTimeout(fileDryRunTimer);
+    if (contactSearchTimer) clearTimeout(contactSearchTimer);
+  } else {
+    // Mở modal: luôn bắt đầu với selection rỗng
+    clearContactSelection();
+    contactSubmitError.value = '';
+    // Nếu modal được mở lại khi vẫn đang ở tab contacts (đóng bằng X không resetAll)
+    // → nạp lại danh sách để số liệu không cũ.
+    if (activeTab.value === 'contacts') {
+      contactPage.value = 1;
+      fetchContactRows();
+    }
   }
 });
 
 // Khi switch tab: clear preview của tab cũ để không lẫn
 watch(activeTab, (newTab, oldTab) => {
+  // Selection của tab contacts luôn reset khi đổi tab (tránh gửi nhầm KH đã tick ở tab khác).
+  clearContactSelection();
+  contactSubmitError.value = '';
+
   if (oldTab === 'paste' && newTab !== 'paste') {
     // Paste → File: giữ rawText nhưng clear preview, sẽ re-compute khi user upload file
     dryRunResult.value = null;
@@ -582,6 +773,13 @@ watch(activeTab, (newTab, oldTab) => {
   } else if (oldTab !== newTab && oldTab !== 'paste' && newTab !== 'paste') {
     // Excel ↔ CSV: clear file để pick lại đúng loại
     resetFile();
+  }
+
+  // Tab contacts: luôn fetch lại từ đầu để có dữ liệu mới nhất + reset trang.
+  if (newTab === 'contacts') {
+    dryRunResult.value = null;
+    contactPage.value = 1;
+    fetchContactRows();
   }
 });
 </script>
@@ -863,4 +1061,63 @@ watch(activeTab, (newTab, oldTab) => {
   display: flex; gap: 8px; line-height: 1.45;
 }
 .clm-callout-ico { font-size: 16px; flex-shrink: 0; }
+
+/* ── Tab Từ Khách hàng ── */
+.clm-selbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; margin-bottom: 8px;
+  background: var(--surface-2, #f7f9fc);
+  border: 1px solid var(--line, #e7eaf0); border-radius: 7px;
+  font-size: 12.5px; color: var(--ink-2, #475066);
+}
+.clm-selbar-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.clm-selbar-check input[type="checkbox"] {
+  width: 15px; height: 15px; accent-color: var(--brand, #1786be); flex-shrink: 0; margin: 0;
+}
+.clm-selbar-count { color: var(--ink-3, #6b7488); }
+.clm-selbar-count b { color: var(--brand-700, #0b5880); font-variant-numeric: tabular-nums; }
+
+.clm-contact-list {
+  max-height: 280px; overflow-y: auto;
+  border: 1px solid var(--line, #e7eaf0); border-radius: 8px;
+  background: var(--surface, #fff);
+}
+.clm-contact-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; cursor: pointer;
+  border-bottom: 1px solid var(--line-2, #eef1f6);
+  font-size: 13px; color: var(--ink-2, #475066);
+  transition: background .1s;
+}
+.clm-contact-row:last-child { border-bottom: none; }
+.clm-contact-row:hover { background: var(--surface-3, #f1f4f9); }
+.clm-contact-row input[type="checkbox"] {
+  width: 15px; height: 15px; accent-color: var(--brand, #1786be); flex-shrink: 0; margin: 0;
+}
+.clm-contact-name {
+  flex: 1; min-width: 0; color: var(--ink, #141a24); font-weight: 500;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.clm-contact-phone {
+  font-size: 12px; color: var(--ink-3, #6b7488);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.clm-zalo-chip {
+  flex-shrink: 0;
+  font-size: 10.5px; font-weight: 500;
+  background: var(--brand-soft, #e4f1f8); color: var(--brand-700, #0b5880);
+  padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+}
+.clm-contact-empty {
+  padding: 26px 12px; text-align: center;
+  font-size: 13px; color: var(--ink-3, #6b7488);
+}
+
+.clm-pager {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 10px; font-size: 12.5px;
+}
+.clm-pager .clm-btn { padding: 6px 12px; font-size: 12.5px; }
+.clm-pager .clm-btn:disabled { opacity: .45; cursor: not-allowed; }
+.clm-pager-info { color: var(--ink-3, #6b7488); font-variant-numeric: tabular-nums; }
 </style>

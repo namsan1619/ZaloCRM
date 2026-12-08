@@ -120,6 +120,14 @@ export interface DryRunResult {
   sample: any[];
 }
 
+/** Kết quả tạo tệp từ danh sách khách hàng có sẵn (tab "Từ Khách hàng"). */
+export interface CreatedListFromContacts {
+  id: string;
+  name: string;
+  totalEntries: number;
+  skipped: number;
+}
+
 export type ListStatusFilter = 'active' | 'archived' | 'all';
 export type EntryStatusTab =
   | 'all'
@@ -229,6 +237,28 @@ export function useCustomerLists() {
       return res.data as { id: string; name: string; totalEntries?: number; integrationKey?: string };
     } catch (err: any) {
       console.error('[customer-lists] create failed:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Tạo tệp khách hàng từ các Contact đã có trong CRM (tab "Từ Khách hàng").
+   * Backend tự map SĐT → entry; không cần dry-run vì không paste text.
+   */
+  async function createListFromContacts(
+    contactIds: string[],
+    opts?: { name?: string; iconEmoji?: string },
+  ): Promise<CreatedListFromContacts | null> {
+    try {
+      const res = await api.post('/customer-lists/from-contacts', {
+        contactIds,
+        name: opts?.name,
+        iconEmoji: opts?.iconEmoji,
+      });
+      await fetchLists();
+      return res.data as CreatedListFromContacts;
+    } catch (err: any) {
+      console.error('[customer-lists] createListFromContacts failed:', err);
       return null;
     }
   }
@@ -412,6 +442,7 @@ export function useCustomerLists() {
     currentList,
     dryRun,
     createList,
+    createListFromContacts,
     archiveList,
     unarchiveList,
     rescanZalo,

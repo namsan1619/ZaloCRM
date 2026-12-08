@@ -208,7 +208,11 @@
                 </span>
               </td>
               <td class="row-actions" @click.stop>
-                <button class="btn btn-ghost btn-icon btn-sm" title="Tạo campaign từ tệp này">
+                <button
+                  class="btn btn-ghost btn-icon btn-sm"
+                  title="Tạo chiến dịch kết bạn / nhắn tin từ tệp này"
+                  @click="openCampaign(list)"
+                >
                   <v-icon size="15">mdi-send</v-icon>
                 </button>
                 <button class="btn btn-ghost btn-icon btn-sm" title="Export CSV">
@@ -280,6 +284,13 @@
     </div>
 
     <CreateListModal v-model="showCreate" @created="onCreated" />
+
+    <!-- Chiến dịch từ tệp — luồng Community thay cho nút "Tạo campaign" từng không có đích đến -->
+    <CampaignFromListModal
+      v-model="showCampaign"
+      :list-id="campaignListId"
+      :list-name="campaignListName"
+    />
   </div>
 </template>
 
@@ -289,6 +300,7 @@ import { useRouter } from 'vue-router';
 import { useCustomerLists, type CustomerListSummary, type ListStatusFilter } from '@/composables/use-customer-lists';
 import { formatInOrgTz } from '@/composables/use-org-timezone';
 import CreateListModal from '@/components/lists/CreateListModal.vue';
+import CampaignFromListModal from '@/components/campaign/CampaignFromListModal.vue';
 import { useToast } from '@/composables/use-toast';
 import { useConfirm } from '@/composables/use-confirm';
 import { listSourceBadges, SOURCE_FILTER_OPTIONS } from '@/lib/source-badge';
@@ -329,6 +341,17 @@ const {
 } = useCustomerLists();
 
 const showCreate = ref(false);
+
+// ── Chiến dịch từ tệp (Community) ──
+const showCampaign = ref(false);
+const campaignListId = ref('');
+const campaignListName = ref('');
+
+function openCampaign(list: CustomerListSummary) {
+  campaignListId.value = list.id;
+  campaignListName.value = list.name;
+  showCampaign.value = true;
+}
 
 onMounted(() => fetchLists());
 

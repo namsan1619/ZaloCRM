@@ -580,3 +580,12 @@ DROP POLICY IF EXISTS tenant_isolation ON "zalo_lead_events";
 CREATE POLICY tenant_isolation ON "zalo_lead_events"
   USING ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on')
   WITH CHECK ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on');
+
+-- outreach_campaigns (2026-06-26 — chiến dịch từ Tệp khách hàng, bản Community).
+-- Bảng đích outreach_campaign_targets không có org_id → cô lập qua FK campaign_id.
+ALTER TABLE "outreach_campaigns" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "outreach_campaigns" FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON "outreach_campaigns";
+CREATE POLICY tenant_isolation ON "outreach_campaigns"
+  USING ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on')
+  WITH CHECK ("org_id" = current_setting('app.current_org', true) OR current_setting('app.bypass_rls', true) = 'on');

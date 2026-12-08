@@ -121,9 +121,17 @@
       <button class="btn btn-quick-add" @click="showAddCustomerDialog = true" title="Thêm khách hàng nhanh">
         ⚡ Thêm KH Nhanh
       </button>
+      <!-- Đồng bộ KH từ NghiaCRM về danh bạ này (Marketing sheet dòng 36) -->
+      <button class="btn" :disabled="syncing" @click="onSyncFromCrm" title="Kéo khách hàng mới/cập nhật từ NghiaCRM về danh bạ này">
+        {{ syncing ? 'Đang đồng bộ…' : '🔄 Đồng bộ từ CRM' }}
+      </button>
       <!-- Thanh thao tác hàng loạt — hiện khi có KH Cha được tích -->
       <div v-if="selectedCount > 0" class="bulk-bar">
         <span class="bulk-count">Đã chọn <b>{{ selectedCount }}</b> khách</span>
+        <!-- Tạo chiến dịch từ các KH đang tích (Marketing sheet dòng 34) -->
+        <button class="btn btn-primary" :disabled="creatingCampaign" @click="createCampaignFromSelection">
+          {{ creatingCampaign ? 'Đang tạo…' : '📣 Tạo chiến dịch' }}
+        </button>
         <button class="btn btn-danger" :disabled="bulkDeleting || deleting" @click="bulkDeleteSelected">
           {{ bulkDeleting ? 'Đang xoá…' : '🗑 Xoá đã chọn' }}
         </button>
@@ -713,6 +721,13 @@
       lead-source="contacts_quick"
       @created="onContactQuickCreated"
     />
+
+    <!-- Chiến dịch từ các KH đã tích ở trên (Marketing sheet dòng 34) -->
+    <CampaignFromListModal
+      v-model="showCampaignFromContacts"
+      :list-id="campaignListId"
+      :list-name="campaignListName"
+    />
   </div>
 </template>
 
@@ -726,10 +741,13 @@ import ParentCandidateDialog from '@/components/contacts/ParentCandidateDialog.v
 import DuplicateReviewDialog from '@/components/contacts/DuplicateReviewDialog.vue';
 import AddCustomerQuickDialog from '@/components/contacts/AddCustomerQuickDialog.vue';
 import ImportContactsDialog from '@/components/contacts/ImportContactsDialog.vue';
+import CampaignFromListModal from '@/components/campaign/CampaignFromListModal.vue';
 import type { CareStatusValue } from '@/constants/care-status';
 import Avatar from '@/components/ui/Avatar.vue';
 import { useToast } from '@/composables/use-toast';
 import { useCrmLink } from '@/composables/use-crm-link';
+import { useCrmSync } from '@/composables/use-crm-sync';
+import { useCustomerLists } from '@/composables/use-customer-lists';
 import { useAuthStore } from '@/stores/auth';
 import { api } from '@/api';
 import {
@@ -757,6 +775,23 @@ function toggleScoreSort() {
 }
 const { duplicateTotal, fetchDuplicateGroups } = useContactIntelligence();
 const toast = useToast();
+
+// ── Đồng bộ KH từ NghiaCRM về danh bạ này (Marketing sheet dòng 36) ──────
+const { syncing, error: syncError, lastResult, syncFromCrm } = useCrmSync();
+async function onSyncFromCrm() {
+  const ok = await syncFromCrm();
+  if (!ok) {
+    toast.error(syncError.value || 'Đồng bộ thất bại');
+    return;
+  }
+  const r = lastResult.value;
+  if (!r) {
+    toast.error('Đồng bộ thất bại');
+    return;
+  }
+  toast.success(`Đồng bộ CRM: tạo ${r.created}, cập nhật ${r.updated}, bỏ qua ${r.skipped}, lỗi ${r.errors}`);
+  await fetchContacts();
+}
 
 // ── Column toggle ───────────────────────────────────────────────────────────
 // 2 LEVEL:
@@ -1136,6 +1171,37 @@ function toggleSelectAll() {
 }
 function clearSelection() {
   selectedIds.value = new Set();
+}
+
+// ── Tạo chiến dịch từ các KH đang tích (Marketing sheet dòng 34) ─────────
+// Gom KH đã chọn thành 1 tệp khách hàng rồi mở modal "Tạo chiến dịch từ tệp".
+// KH không có SĐT hợp lệ thì không gửi được → báo ra để sale không tưởng đã tạo.
+const { createListFromContacts } = useCustomerLists();
+const creatingCampaign = ref(false);
+const showCampaignFromContacts = ref(false);
+const campaignListId = ref('');
+const campaignListName = ref('');
+
+async function createCampaignFromSelection() {
+  if (selectedIds.value.size === 0) return;
+  creatingCampaign.value = true;
+  try {
+    const list = await createListFromContacts([...selectedIds.value]);
+    if (!list) {
+      toast.error('Không tạo được tệp khách hàng — thử lại.');
+      return;
+    }
+    if (list.totalEntries === 0) {
+      toast.warning('Các khách đã chọn chưa có SĐT — không tạo được chiến dịch.');
+      return;
+    }
+    campaignListId.value = list.id;
+    campaignListName.value = list.name;
+    showCampaignFromContacts.value = true;
+    clearSelection();
+  } finally {
+    creatingCampaign.value = false;
+  }
 }
 
 const bulkDeleting = ref(false);

@@ -4048,3 +4048,59 @@ model MediaUsageEvent {
   @@index([orgId, createdAt])
   @@map("media_usage_events")
 }
+
+// ════════════════════════════════════════════════════════════════════════
+// OUTREACH CAMPAIGN (Community) — 2026-06-26
+// Chiến dịch gửi hàng loạt xuất phát từ 1 Tệp khách hàng: KẾT BẠN hoặc NHẮN TIN.
+// Bản Extension (EE) có engine Mục tiêu/Sequence riêng; bảng này CHỈ được dùng ở
+// Community (routes + runner đăng ký khi _ee bundle vắng mặt) để bản CE vẫn tạo
+// được chiến dịch từ tệp. Không khai báo @relation sang CustomerList/ZaloAccount/
+// User để tránh đụng schema EE; cascade tự xử lý khi xoá campaign.
+model OutreachCampaign {
+  id             String    @id @default(uuid())
+  orgId          String    @map("org_id")
+  customerListId String    @map("customer_list_id")
+  zaloAccountId  String    @map("zalo_account_id")
+  createdById    String    @map("created_by_id")
+  name           String
+  kind           String    @db.VarChar(20) // friend_request | message
+  message        String    @db.Text // template; entry.personalNote ưu tiên hơn
+  delaySeconds   Int       @default(30) @map("delay_seconds") // giãn cách giữa 2 khách
+  status         String    @default("running") @db.VarChar(20) // running | paused | done | cancelled
+  totalTargets   Int       @default(0) @map("total_targets")
+  sentCount      Int       @default(0) @map("sent_count")
+  failedCount    Int       @default(0) @map("failed_count")
+  skippedCount   Int       @default(0) @map("skipped_count")
+  lastError      String?   @map("last_error") @db.Text
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  finishedAt     DateTime? @map("finished_at")
+
+  targets OutreachCampaignTarget[]
+
+  @@index([orgId, customerListId, createdAt(sort: Desc)])
+  @@index([orgId, status])
+  @@map("outreach_campaigns")
+}
+
+// 1 dòng / 1 khách trong chiến dịch. Snapshot entryId để xử lý tuần tự, giữ
+// trạng thái riêng từng khách và cho phép chạy tiếp sau khi restart.
+model OutreachCampaignTarget {
+  id          String    @id @default(uuid())
+  campaignId  String    @map("campaign_id")
+  entryId     String    @map("entry_id")
+  contactId   String?   @map("contact_id")
+  phone       String?
+  name        String?
+  status      String    @default("pending") @db.VarChar(20) // pending | sent | failed | skipped
+  errorCode   String?   @map("error_code")
+  errorDetail String?   @map("error_detail") @db.Text
+  attempts    Int       @default(0)
+  processedAt DateTime? @map("processed_at")
+
+  campaign OutreachCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, entryId])
+  @@index([campaignId, status])
+  @@map("outreach_campaign_targets")
+}
