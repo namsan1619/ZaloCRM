@@ -49,3 +49,8 @@ secrets/
 # Telegram
 public-key-telegram
 public-key-telegram-product
+
+# Local browser/socket test artifacts — không commit
+sso-cookies.txt
+match-tab.html
+frontend/zcrm-socket-test.mjs
