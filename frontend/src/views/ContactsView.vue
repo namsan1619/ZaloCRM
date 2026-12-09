@@ -216,7 +216,7 @@
 
     <!-- ════════ Master/child table + Detail pane (Phase Dual View 2026-05-28) ════════ -->
     <div class="dual-pane" :class="{ 'detail-open': viewMode === 'm2' && selectedContact }">
-    <div class="scroll-wrap" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }">
+    <div ref="contactsScrollWrap" class="scroll-wrap" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }" @scroll="onContactsScroll">
       <table class="smax-table" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }">
         <!-- colgroup: pin width cứng cho mọi cột → hàng con (row-child) có colspan
              vẫn gióng chính xác theo cột cha. (2026-06-04) -->
@@ -651,6 +651,14 @@
           </tr>
         </tbody>
       </table>
+
+      <!-- Cuộn dọc: batch kế tiếp tự nạp khi gần đáy; nút dự phòng cho bàn phím/AT
+           khi vùng cuộn chưa chạm ngưỡng. -->
+      <div class="list-footer" aria-live="polite">
+        <span v-if="loadingMore">Đang tải thêm khách hàng…</span>
+        <button v-else-if="hasMore" class="btn" type="button" @click="loadMore">Tải thêm</button>
+        <span v-else-if="contacts.length">Đã hiển thị {{ contacts.length }} / {{ total }} khách hàng</span>
+      </div>
     </div>
 
     <!-- Phase Dual View 2026-05-28: Detail pane bên phải khi mode 2 + selected -->
@@ -663,13 +671,6 @@
       />
     </aside>
     </div><!-- /.dual-pane -->
-
-    <!-- Pagination -->
-    <div class="pagination">
-      <button class="btn" :disabled="pagination.page <= 1" @click="changePage(pagination.page - 1)">← Trước</button>
-      <span class="page-info">Trang {{ pagination.page }} / {{ totalPages }}</span>
-      <button class="btn" :disabled="pagination.page >= totalPages" @click="changePage(pagination.page + 1)">Sau →</button>
-    </div>
 
     <!-- Dialogs -->
     <!-- 2026-06-03: bỏ ContactDetailDialog Vuetify cũ — sửa KH giờ qua CustomerProfileDialog (UI Hồ sơ) -->
@@ -732,7 +733,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import ContactDetailPanel from '@/components/contacts/ContactDetailPanel.vue';
 import CustomerProfileDialog from '@/components/contacts/CustomerProfileDialog.vue';
@@ -764,7 +765,10 @@ const { isMobile } = useMobile();
 const router = useRouter();
 const route = useRoute();
 
-const { contacts, total, loading, deleting, filters, pagination, fetchContacts } = useContacts();
+const {
+  contacts, total, loading, deleting, loadingMore, hasMore, filters, pagination,
+  fetchContacts, loadMore,
+} = useContacts();
 
 // Toggle sắp theo điểm: lần 1 = điểm cao lên đầu (sort=score), lần 2 = về mặc định
 // (tương tác mới nhất). Reset trang về 1 để không lệch phân trang.
@@ -1134,10 +1138,12 @@ function debouncedFetch() {
   }, 300);
 }
 
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pagination.limit)));
-function changePage(p: number) {
-  pagination.page = p;
-  fetchContacts();
+const contactsScrollWrap = ref<HTMLElement | null>(null);
+function onContactsScroll(event: Event) {
+  const element = event.currentTarget as HTMLElement;
+  if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
+    void loadMore();
+  }
 }
 
 // ── Chọn nhiều KH Cha để xoá hàng loạt ─────────────────────────────────────
@@ -1774,6 +1780,10 @@ onMounted(() => {
   loadUsers();
 });
 
+onBeforeUnmount(() => {
+  clearTimeout(searchTimeout);
+});
+
 // M55.2 2026-05-30 — Handle /contacts?focus={id} từ AddCustomerQuickDialog
 // "Mở chi tiết" khi duplicate. Auto-fetch contact, open detail panel + scroll + flash row.
 async function focusOnContact(id: string) {
@@ -1844,8 +1854,7 @@ watch(
 .smax-contacts-page > .toolbar,
 .smax-contacts-page > .toolbar-secondary,
 .smax-contacts-page > .advanced-panel,
-.smax-contacts-page > .stats-row,
-.smax-contacts-page > .pagination {
+.smax-contacts-page > .stats-row {
   flex-shrink: 0;
 }
 

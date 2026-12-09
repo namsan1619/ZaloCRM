@@ -6,7 +6,7 @@
  * - CRUD operations
  * - CRM pipeline status
  */
-import { ref, reactive } from 'vue';
+import { ref, reactive, computed } from 'vue';
 import { api } from '@/api/index';
 import { getOrgParts, orgDayKey, formatInOrgTz } from '@/composables/use-org-timezone';
 
@@ -308,6 +308,7 @@ export function useContacts() {
   const contacts = ref<Contact[]>([]);
   const total = ref(0);
   const loading = ref(false);
+  const loadingMore = ref(false);
   const saving = ref(false);
   const deleting = ref(false);
 
@@ -333,9 +334,25 @@ export function useContacts() {
   });
 
   const pagination = reactive({ page: 1, limit: 20 });
+  const hasMore = computed(() => contacts.value.length < total.value);
+  // Bump mỗi lần fetch lại batch đầu (đổi filter/sort) — response cũ về muộn bị bỏ,
+  // để batch của bộ lọc trước không append lẫn vào danh sách mới.
+  let requestSequence = 0;
 
-  async function fetchContacts() {
-    loading.value = true;
+  async function fetchContacts(options: { append?: boolean } = {}) {
+    const append = options.append === true;
+    if (append) {
+      if (loading.value || loadingMore.value || !hasMore.value) return;
+      pagination.page += 1;
+      loadingMore.value = true;
+    } else {
+      // Batch đầu luôn là trang 1: đổi filter/sort thì danh sách cũ bị thay, không nối.
+      pagination.page = 1;
+      contacts.value = [];
+      requestSequence += 1;
+      loading.value = true;
+    }
+    const sequence = requestSequence;
     try {
       const res = await api.get('/contacts', {
         params: {
@@ -359,13 +376,26 @@ export function useContacts() {
           sort: filters.sort || undefined,
         },
       });
-      contacts.value = res.data.contacts ?? res.data;
+      if (sequence !== requestSequence) return;
+      const nextContacts = res.data.contacts ?? res.data;
+      if (append) {
+        const existingIds = new Set(contacts.value.map((contact) => contact.id));
+        contacts.value.push(...nextContacts.filter((contact: Contact) => !existingIds.has(contact.id)));
+      } else {
+        contacts.value = nextContacts;
+      }
       total.value = res.data.total ?? contacts.value.length;
     } catch (err) {
       console.error('Failed to fetch contacts:', err);
+      if (append) pagination.page -= 1;
     } finally {
-      loading.value = false;
+      if (append) loadingMore.value = false;
+      else loading.value = false;
     }
+  }
+
+  function loadMore() {
+    return fetchContacts({ append: true });
   }
 
   async function fetchContact(id: string): Promise<Contact | null> {
@@ -430,9 +460,9 @@ export function useContacts() {
   }
 
   return {
-    contacts, total, loading, saving, deleting,
+    contacts, total, loading, loadingMore, hasMore, saving, deleting,
     filters, pagination,
-    fetchContacts, fetchContact,
+    fetchContacts, loadMore, fetchContact,
     createContact, updateContact, deleteContact,
     resetFilters,
   };
