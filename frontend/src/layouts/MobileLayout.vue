@@ -32,6 +32,9 @@
     </v-main>
 
     <BottomNav />
+
+    <!-- Top len / Top xuong — global (vi tri da ne BottomNav) -->
+    <ScrollControls />
   </v-app>
 </template>
 
@@ -42,6 +45,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useRouter } from 'vue-router';
 import NotificationBell from '@/components/NotificationBell.vue';
 import BottomNav from '@/components/BottomNav.vue';
+import ScrollControls from '@/components/ui/ScrollControls.vue';
 import OfflineIndicator from '@/components/OfflineIndicator.vue';
 
 const theme = useTheme();

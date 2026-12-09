@@ -142,6 +142,9 @@
 
     <!-- Global toast queue -->
     <ToastContainer />
+
+    <!-- Top len / Top xuong — global, bam vao vung cuon that cua trang dang xem -->
+    <ScrollControls />
   </v-app>
 </template>
 
@@ -155,6 +158,7 @@ import { useRouter } from 'vue-router';
 import NotificationBell from '@/components/NotificationBell.vue';
 import GlobalSearch from '@/components/GlobalSearch.vue';
 import ToastContainer from '@/components/ui/ToastContainer.vue';
+import ScrollControls from '@/components/ui/ScrollControls.vue';
 import Avatar from '@/components/ui/Avatar.vue';
 import { fetchPublicBranding } from '@/api/public-branding';
 // Open-core: extension top-nav shortcuts (empty in Community edition via @ee stub).
