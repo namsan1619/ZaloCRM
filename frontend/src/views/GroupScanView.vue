@@ -92,32 +92,34 @@
           <div class="text-subtitle-1">Chưa có nhóm nào</div>
           <div class="text-body-2">Nick phải đang là thành viên của nhóm để quét.</div>
         </div>
-        <v-list v-else lines="two" density="comfortable">
-          <v-list-item
-            v-for="g in filteredGroups"
-            :key="g.id"
-            @click="toggleGroup(g.id)"
-          >
-            <template #prepend>
-              <v-checkbox-btn
-                :model-value="selectedIds.has(g.id)"
-                color="primary"
-                @click.stop="toggleGroup(g.id)"
-              />
-              <v-avatar :color="avatarColor(g.id)" size="42" rounded="lg" class="ml-1 mr-3">
-                <span class="text-white font-weight-bold">{{ initials(groupName(g)) }}</span>
-              </v-avatar>
-            </template>
-            <v-list-item-title class="font-weight-medium">{{ groupName(g) }}</v-list-item-title>
-            <v-list-item-subtitle class="d-flex align-center gap-2">
-              <v-icon size="14">mdi-account-multiple</v-icon>
-              <span>{{ g.totalMember ?? g.totalMembers ?? 0 }} thành viên</span>
-              <v-chip v-if="isCommunity(g)" size="x-small" color="warning" variant="tonal">
-                <v-icon start size="12">mdi-office-building</v-icon> Cộng đồng
-              </v-chip>
-            </v-list-item-subtitle>
-          </v-list-item>
-        </v-list>
+        <div v-else class="group-list-scroll" role="region" aria-label="Danh sách nhóm">
+          <v-list lines="two" density="comfortable">
+            <v-list-item
+              v-for="g in filteredGroups"
+              :key="g.id"
+              @click="toggleGroup(g.id)"
+            >
+              <template #prepend>
+                <v-checkbox-btn
+                  :model-value="selectedIds.has(g.id)"
+                  color="primary"
+                  @click.stop="toggleGroup(g.id)"
+                />
+                <v-avatar :color="avatarColor(g.id)" size="42" rounded="lg" class="ml-1 mr-3">
+                  <span class="text-white font-weight-bold">{{ initials(groupName(g)) }}</span>
+                </v-avatar>
+              </template>
+              <v-list-item-title class="font-weight-medium">{{ groupName(g) }}</v-list-item-title>
+              <v-list-item-subtitle class="d-flex align-center gap-2">
+                <v-icon size="14">mdi-account-multiple</v-icon>
+                <span>{{ g.totalMember ?? g.totalMembers ?? 0 }} thành viên</span>
+                <v-chip v-if="isCommunity(g)" size="x-small" color="warning" variant="tonal">
+                  <v-icon start size="12">mdi-office-building</v-icon> Cộng đồng
+                </v-chip>
+              </v-list-item-subtitle>
+            </v-list-item>
+          </v-list>
+        </div>
 
         <!-- sticky action bar -->
         <div class="d-flex align-center gap-3 pa-3 border-t sticky-bar">
@@ -529,6 +531,12 @@ onBeforeUnmount(stopPolling);
   bottom: 0;
   background: rgb(var(--v-theme-surface));
   z-index: 1;
+}
+.group-list-scroll {
+  max-height: min(52vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .stat-grid {
   display: grid;
