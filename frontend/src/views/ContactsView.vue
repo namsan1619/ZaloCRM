@@ -96,23 +96,23 @@
           @input="debouncedFetch"
         />
       </div>
-      <select v-model="filters.threadType" @change="fetchContacts" title="Loại khách: cá nhân (người có SĐT) hay nhóm Zalo">
+      <select v-model="filters.threadType" @change="refetchFirstBatch" title="Loại khách: cá nhân (người có SĐT) hay nhóm Zalo">
         <option value="">Tất cả</option>
         <option value="user">👤 Cá nhân</option>
         <option value="group">👥 Nhóm</option>
       </select>
       <!-- Filter Zalo (2026-06-05 Anh chốt: label "Zalo", options Có/Không/Tất cả/Chưa tìm) -->
-      <select v-model="filters.hasZalo" @change="fetchContacts" title="Zalo">
+      <select v-model="filters.hasZalo" @change="refetchFirstBatch" title="Zalo">
         <option value="">Zalo: Tất cả</option>
         <option value="true">🟢 Có</option>
         <option value="false">🔴 Không</option>
         <option value="unknown">⚪ Chưa tìm</option>
       </select>
-      <select v-model="filters.statusId" @change="fetchContacts" title="Trạng thái KH">
+      <select v-model="filters.statusId" @change="refetchFirstBatch" title="Trạng thái KH">
         <option value="">Trạng thái KH</option>
         <option v-for="s in allMasterStatuses" :key="s.id" :value="s.id">{{ s.name }}</option>
       </select>
-      <select v-model="filters.assignedUserId" @change="fetchContacts" title="Sale phụ trách KH">
+      <select v-model="filters.assignedUserId" @change="refetchFirstBatch" title="Sale phụ trách KH">
         <option value="">Tất cả sale</option>
         <option v-for="u in allUsers" :key="u.id" :value="u.id">{{ u.fullName }}</option>
       </select>
@@ -148,14 +148,14 @@
       <!-- 2026-06-03: Nguồn khách ẩn vào đây (đổi chỗ với Trạng thái Zalo) -->
       <div class="adv-group">
         <label>Nguồn khách</label>
-        <select v-model="filters.source" @change="fetchContacts">
+        <select v-model="filters.source" @change="refetchFirstBatch">
           <option value="">Tất cả nguồn</option>
           <option v-for="o in SOURCE_OPTIONS" :key="o.value" :value="o.value">{{ o.text }}</option>
         </select>
       </div>
       <div class="adv-group">
         <label>Trạng thái kết bạn (per-nick)</label>
-        <select v-model="filters.relationshipKindAny" @change="fetchContacts">
+        <select v-model="filters.relationshipKindAny" @change="refetchFirstBatch">
           <option value="">Tất cả</option>
           <option value="friend">🟢 Đã kết bạn</option>
           <option value="pending_friend">🟡 Đang mời</option>
@@ -165,7 +165,7 @@
       </div>
       <div class="adv-group">
         <label>Đa nick chăm</label>
-        <select v-model="filters.multiNick" @change="fetchContacts">
+        <select v-model="filters.multiNick" @change="refetchFirstBatch">
           <option value="">Tất cả</option>
           <option value="true">≥ 2 nick chăm</option>
         </select>
@@ -173,29 +173,29 @@
       <div class="adv-group adv-inline">
         <label>Lead score</label>
         <div class="adv-row">
-          <input type="number" v-model.number="filters.scoreMin" min="0" max="100" placeholder="Min" class="score-input-mini" @change="fetchContacts" />
+          <input type="number" v-model.number="filters.scoreMin" min="0" max="100" placeholder="Min" class="score-input-mini" @change="refetchFirstBatch" />
           <span class="dash">—</span>
-          <input type="number" v-model.number="filters.scoreMax" min="0" max="100" placeholder="Max" class="score-input-mini" @change="fetchContacts" />
+          <input type="number" v-model.number="filters.scoreMax" min="0" max="100" placeholder="Max" class="score-input-mini" @change="refetchFirstBatch" />
         </div>
       </div>
       <div class="adv-group adv-inline">
         <label title="Lọc khách đã được gắn từ N sequence trở lên (tính cả tự động lẫn thủ công) — để lọc bớt KH gắn quá nhiều">🔁 Gắn sequence ≥</label>
         <div class="adv-row">
-          <input type="number" v-model.number="filters.sequenceAttachMin" min="1" placeholder="N" class="score-input-mini" @change="fetchContacts" />
+          <input type="number" v-model.number="filters.sequenceAttachMin" min="1" placeholder="N" class="score-input-mini" @change="refetchFirstBatch" />
         </div>
       </div>
       <div class="adv-group adv-inline">
         <label title="Lọc khách đã được gửi lời mời kết bạn từ N lần trở lên — để loại bớt SĐT bị nhiều chiến dịch gửi kết bạn">📨 Gửi kết bạn ≥</label>
         <div class="adv-row">
-          <input type="number" v-model.number="filters.friendInviteMin" min="1" placeholder="N" class="score-input-mini" @change="fetchContacts" />
+          <input type="number" v-model.number="filters.friendInviteMin" min="1" placeholder="N" class="score-input-mini" @change="refetchFirstBatch" />
         </div>
       </div>
       <div class="adv-group adv-inline adv-wide">
         <label>📅 Khoảng tương tác</label>
         <div class="adv-row">
-          <input type="date" v-model="filters.dateFrom" class="date-input" @change="fetchContacts" />
+          <input type="date" v-model="filters.dateFrom" class="date-input" @change="refetchFirstBatch" />
           <span class="dash">→</span>
-          <input type="date" v-model="filters.dateTo" class="date-input" @change="fetchContacts" />
+          <input type="date" v-model="filters.dateTo" class="date-input" @change="refetchFirstBatch" />
         </div>
       </div>
     </div>
@@ -216,7 +216,7 @@
 
     <!-- ════════ Master/child table + Detail pane (Phase Dual View 2026-05-28) ════════ -->
     <div class="dual-pane" :class="{ 'detail-open': viewMode === 'm2' && selectedContact }">
-    <div ref="contactsScrollWrap" class="scroll-wrap" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }" @scroll="onContactsScroll">
+    <div class="scroll-wrap" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }" @scroll="onContactsScroll">
       <table class="smax-table" :class="{ 'mode-shrunk': viewMode === 'm2' && selectedContact }">
         <!-- colgroup: pin width cứng cho mọi cột → hàng con (row-child) có colspan
              vẫn gióng chính xác theo cột cha. (2026-06-04) -->
@@ -1138,7 +1138,10 @@ function debouncedFetch() {
   }, 300);
 }
 
-const contactsScrollWrap = ref<HTMLElement | null>(null);
+function refetchFirstBatch() {
+  void fetchContacts();
+}
+
 function onContactsScroll(event: Event) {
   const element = event.currentTarget as HTMLElement;
   if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
